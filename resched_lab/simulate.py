@@ -12,7 +12,8 @@ from dataclasses import dataclass, field
 
 from .execution import Plan, State, commit_until, project, apply_event
 from .features import compute_features
-from .fuzzy import FuzzyParams, fis1, fis2
+from .fuzzy import (FuzzyParams, fis1, fis2, crisp_fis1, crisp_fis2, r16_score,
+                    method_from_score, METHOD_CENTRE)
 from .repair import repair
 from .schedule import metrics, objective, validate, Norm, lex_key
 
@@ -87,6 +88,43 @@ class Fuzzy(Policy):
         return o.method, dict(S=o.S, fis2_rules=o.rules)
 
 
+class CrispR16(Crisp):
+    """E3a (revision 1): CRISP extended with the priority rule R16. The whether-decision
+    is unchanged (thresholds θ1, θ2 on Im); the method of the look-up table gives the
+    crisp score S0 (MU = 2, FR = 3), and eq. (2), S = (1 − H)·S0 + 3·H, with the method
+    thresholds of FIS-2 selects the method. For a breakdown this yields FR when H >= 0.5."""
+    name = "CRISP-R16"
+
+    def method(self, f, ev, ctx):
+        m0, _ = super().method(f, ev, ctx)
+        S = r16_score(METHOD_CENTRE[m0], f.H)
+        return method_from_score(S), dict(S=S)
+
+
+class CrispModule(Policy):
+    """E3b (revision 1): crisp counterpart of the fuzzy module on the same decision
+    information and the same rule bases. Every input is assigned to the set with the
+    highest membership degree (boundaries at the crossover points of the membership
+    functions), so exactly one rule of R1–R6 and one of R7–R15 fires; R16 is applied by
+    eq. (2) as in the fuzzy module. It differs from Fuzzy(variant) only in the form of
+    inference. variant as in Fuzzy: 'A' – Dr in stage 1, 'B' – R16 in stage 2."""
+
+    def __init__(self, params: FuzzyParams | None = None, variant: str = "AB"):
+        self.p = params or FuzzyParams()
+        self.p.check()
+        self.v = variant
+        self.name = "CRISP-" + (variant if variant else "0")
+
+    def action(self, f, ev, ctx):
+        act, A, rule = crisp_fis1(f.Im, f.Dr if "A" in self.v else f.Cr, self.p)
+        return act, dict(A=A, fis1_rule=rule)
+
+    def method(self, f, ev, ctx):
+        meth, S, rule = crisp_fis2(f.Im, f.W_rel, ctx["gamma"], self.p,
+                                   H=f.H if "B" in self.v else None)
+        return meth, dict(S=S, fis2_rule=rule)
+
+
 class Oracle(Policy):
     """U8: myopic oracle – at every event evaluates RS, MU and FR and keeps the
     best lexicographic result (hard tardiness, then f with Δ vs σ0), assuming no
@@ -138,6 +176,12 @@ def simulate(inst0, sigma0: dict, events: list, policy: Policy, cfg: SimConfig,
         is_review = review_t is not None and (next_ev_t is None or review_t < next_ev_t)
         t = review_t if is_review else next_ev_t
         state, _ = commit_until(inst, plan, state, t)
+        if not is_review and events[ei].kind == "repair_end":
+            # E4: a repair finished earlier than estimated – the state is corrected, the
+            # published plan is not changed and no decision is taken
+            plan, state = apply_event(inst, plan, state, events[ei], cfg.interrupt_policy)
+            ei += 1
+            continue
         inst_ref, P_ref = copy.deepcopy(inst), project(inst, plan, state)
         ev = None
         if not is_review:
@@ -160,7 +204,7 @@ def simulate(inst0, sigma0: dict, events: list, policy: Policy, cfg: SimConfig,
         action, info = policy.action(feats, ev, ctx)
         if is_review and action == "DEFER":
             action = "IGNORE"                      # I7
-        entry = dict(t=t, event=(ev.kind if ev else "review"), Im=feats.Im, Cr=feats.Cr,
+        entry = dict(t=t, event=(getattr(ev, "label", ev.kind) if ev else "review"), Im=feats.Im, Cr=feats.Cr,
                      W=feats.W, W_rel=feats.W_rel, Dr=feats.Dr, H=feats.H, action=action, **{k: v for k, v in info.items()
                                                                     if k == "A"})
         if action == "RESCHEDULE":

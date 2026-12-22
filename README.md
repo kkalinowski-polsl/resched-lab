@@ -79,6 +79,19 @@ Seeds: `--reps` are replication numbers and disruption-stream seeds. Pilot study
 - Cross-platform check (Linux, Python 3.11, the same package versions): E1 (`results/e1_pc.csv`) was reproduced identically, apart from computation times. In E2, a baseline σ0 rebuilt on Linux differed (makespan 77 610 s instead of 78 333 s); with the archived σ0 the runs without repairs (STATIC) coincided, but CP-SAT repairs within the deterministic time limit returned different schedules, so E2 values differ between platforms. **E2 is reproduced exactly only with the archived σ0 in `cache/` on the platform of the study.** Do not delete `cache/`; delete it only after changing the data or the instance seed.
 - Wall-clock and CPU times (`cpu`, `wall`) are machine dependent.
 
+## Revision 1 extensions (development version 1.1.0.dev0)
+
+The ten policies of the article (`--policies all`) and their results are unchanged.
+
+**E3 – contribution of the fuzzy form.** Two additional benchmark policies (`--policies e3`):
+
+- `CRISP-R16` – the threshold policy CRISP with the priority rule R16: the method of the look-up table gives the crisp score S0 (MU = 2, FR = 3) and eq. (2), S = (1 − H)·S0 + 3·H, with the method thresholds of FIS-2 selects the method (for a breakdown: FR when H ≥ 0.5).
+- `CRISP-AB` – crisp counterpart of FUZZY-AB on the same decision information and rule bases: every input is assigned to the set with the highest membership degree (class boundaries at the crossover points of the membership functions: Im 0.0371 and 0.096, Dr 0.414, W_rel 1.5, γ 0.5 with the tie assigned to HIGH), so one rule of R1–R6 and one of R7–R15 fires; R16 is applied by eq. (2).
+
+**E4 – repair-time estimation error** (`e4` subcommand). The decision layer and the repairs use the estimate D_est = D·(1 + ε) of every repair time; execution uses the true D. `--errs 0.15,0.30` sets the error levels; `--err-mode uniform` (ε uniform within ±err, default), `under` or `over` (systematic error). An underestimated repair is followed by an *overrun* event when the estimate expires (the remaining repair time becomes known; a new decision epoch, `ov` in the decision trace). An overestimated repair releases the machine at its true end; the state is corrected without a decision epoch, so a plan published in the meantime is not advanced. Errors use the sub-seed 1000·seed + 777 and are identical for all policies; the error levels are nested. The E4 result files have four more columns: `mttr_err`, `err_mode`, `n_overrun`, `n_early`.
+
+`scripts/run_revision1.bat` / `.sh` first check that the platform reproduces three published runs (`scripts/check_platform.py`) and then run E3 and E4 into `results_new/`.
+
 ## Result files
 
 One row per run (policy × scenario/level × replication × γ):
@@ -91,7 +104,7 @@ One row per run (policy × scenario/level × replication × γ):
 | `cmax`, `delta`, `n_machine_changes` | makespan, instability Δ with respect to σ0, number of machine reassignments |
 | `f` | objective (1) of the article |
 | `n_interventions`, `cpu`, `wall`, `n_events` | published revisions, total repair time [s], wall-clock time of the run [s], disruption events |
-| `decisions` | decision trace `t:event:action[:method]` (event: br – breakdown, ru – rush order, du – due-date change, re – review of deferred events) |
+| `decisions` | decision trace `t:event:action[:method]` (event: br – breakdown, ru – rush order, du – due-date change, re – review of deferred events, ov – overrun of an underestimated repair, E4 only) |
 
 Time unit: minutes in E1, seconds in E2 (`wt_hard` and `wt_soft` are weighted time units).
 

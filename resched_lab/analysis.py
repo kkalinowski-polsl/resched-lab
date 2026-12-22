@@ -16,7 +16,7 @@ from scipy import stats
 
 KEYS = ["case", "scenario", "gamma"]
 REF = "FUZZY-AB"
-ORDER = ["STATIC", "ALWAYS-RS", "ALWAYS-MU", "ALWAYS-FR", "CRISP",
+ORDER = ["STATIC", "ALWAYS-RS", "ALWAYS-MU", "ALWAYS-FR", "CRISP", "CRISP-R16", "CRISP-AB",
          "FUZZY", "FUZZY-A", "FUZZY-B", "FUZZY-AB", "ORACLE"]
 
 
@@ -152,6 +152,10 @@ def decision_profile(df):
 
 def run(paths, outdir):
     df = pd.concat([pd.read_csv(p) for p in paths], ignore_index=True)
+    if "mttr_err" in df.columns:           # E4: one setting per level and error level
+        e4 = df["mttr_err"].notna()
+        df.loc[e4, "scenario"] = (df.loc[e4, "scenario"] + "|" + df.loc[e4, "err_mode"].astype(str)
+                                  + df.loc[e4, "mttr_err"].map(lambda v: f"{v:g}"))
     df = df.drop_duplicates(KEYS + ["rep", "policy"])
     os.makedirs(outdir, exist_ok=True)
     res = dict(summary=summary(df), tests_Th=paired_tests(df, "wt_hard"), tests_f=paired_tests(df, "f"),

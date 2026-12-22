@@ -158,3 +158,52 @@ def fis2(Im, W_rel, gamma, p: FuzzyParams, H: float | None = None) -> FIS2Out:
         S = (1.0 - H) * S + 3.0 * H
     method = "RS" if S < 1.5 else ("MU" if S < 2.5 else "FR")
     return FIS2Out(S, method, mi, mw, mg, rules)
+
+
+# ---------------------------------------------------------------------------
+# Crisp counterpart of the module (experiment E3, revision 1)
+# ---------------------------------------------------------------------------
+def r16_score(S0: float, H: float) -> float:
+    """Priority rule R16, eq. (2) of the article: S = (1 − H)·S0 + 3·H."""
+    return (1.0 - H) * S0 + 3.0 * H
+
+
+def method_from_score(S: float) -> str:
+    """Method thresholds of FIS-2: S < 1.5 -> RS, 1.5 <= S < 2.5 -> MU, otherwise FR."""
+    return "RS" if S < 1.5 else ("MU" if S < 2.5 else "FR")
+
+
+def crisp_set(mu: dict) -> str:
+    """Maximum-membership classification: the linguistic set with the highest membership
+    degree. The class boundaries are therefore the crossover points of the membership
+    functions (default parameters: Im 0.0371 and 0.096, Cr/Dr 0.414, W_rel 1.5, γ 0.5).
+    A tie goes to the set listed last (the higher one); for γ = 0.5 this is HIGH, which
+    agrees with the method selected by FIS-2 at γ = 0.5 (MU for R10/R11 and R12/R13)."""
+    best, label = -1.0, None
+    for k, v in mu.items():
+        if v >= best:
+            best, label = v, k
+    return label
+
+
+def crisp_fis1(Im, Cr, p: FuzzyParams):
+    """Rules R1–R6 with crisp sets: exactly one rule fires; returns (action, A, rule)."""
+    a, b = crisp_set(mf_im(Im, p)), crisp_set(mf_cr(Cr, p))
+    out = dict(IGNORE=p.out_ignore, DEFER=p.out_defer, RESCHEDULE=p.out_resched)
+    for r, ra, rb, act in FIS1_RULES:
+        if (ra, rb) == (a, b):
+            return act, out[act], r
+    raise AssertionError((a, b))
+
+
+def crisp_fis2(Im, W_rel, gamma, p: FuzzyParams, H: float | None = None):
+    """Rules R7–R15 with crisp sets: one rule fires and gives S0 = centre of its method;
+    with H the priority rule R16 is applied as in fis2. Returns (method, S, rule)."""
+    a, b, c = crisp_set(mf_im(Im, p)), crisp_set(mf_w(W_rel, p)), crisp_set(mf_g(gamma, p))
+    for r, ra, rb, rc, meth in FIS2_RULES:
+        if ra == a and rb == b and (rc is None or rc == c):
+            S = METHOD_CENTRE[meth]
+            if H is not None:
+                S = r16_score(S, H)
+            return method_from_score(S), S, r
+    raise AssertionError((a, b, c))

@@ -128,14 +128,32 @@ def commit_until(inst, plan: Plan, state: State, t: int) -> tuple:
 # ---------------------------------------------------------------------------
 @dataclass
 class Breakdown:
+    """duration = repair time known to the twin at time t. In E4 it is the estimate;
+    overrun=True marks the remaining part of a repair that exceeded its estimate."""
     t: int
     machine: str
     duration: int
     kind: str = "breakdown"
+    overrun: bool = False
 
     @property
     def D(self):                # disruption duration for T_mu (N5)
         return self.duration
+
+    @property
+    def label(self):            # name in the decision trace
+        return "overrun" if self.overrun else self.kind
+
+
+@dataclass
+class RepairEnd:
+    """E4: the repair of the breakdown that started at d0 finished at t, before the
+    estimated end est_end. State correction only – not a decision epoch."""
+    t: int
+    machine: str
+    d0: int
+    est_end: int
+    kind: str = "repair_end"
 
 
 @dataclass
@@ -176,6 +194,17 @@ def apply_event(inst, plan: Plan, state: State, ev, interrupt_policy="resume"):
                     del state.committed[oid]
                     plan.pstart[oid] = d1
         state.downtimes.append((ev.machine, d0, d1))
+    elif isinstance(ev, RepairEnd):
+        if interrupt_policy != "resume":
+            raise NotImplementedError("RepairEnd is defined for the resume policy only")
+        window = (ev.machine, ev.d0, ev.est_end)
+        gain = ev.est_end - ev.t
+        assert state.t == ev.t and ev.d0 < ev.t < ev.est_end and window in state.downtimes
+        state.downtimes[state.downtimes.index(window)] = (ev.machine, ev.d0, ev.t)
+        # the operation interrupted by this breakdown resumes at ev.t instead of est_end
+        for oid, sl in list(state.committed.items()):
+            if sl.machine == ev.machine and sl.start < ev.d0 < sl.end:
+                state.committed[oid] = Slot(sl.machine, sl.start, sl.end - gain)
     elif isinstance(ev, RushOrder):
         # append each op to the end of a machine queue (I11); FFS: machine whose
         # queue currently ends earliest

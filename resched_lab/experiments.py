@@ -5,6 +5,12 @@ Usage (command line):
     python -m resched_lab.experiments e1  --out results/e1.csv
     python -m resched_lab.experiments e2  --levels low --gammas 0.5 --reps 1-10 \
                                           --policies all --procs 12 --out results/e2.csv
+    python -m resched_lab.experiments e2  ... --policies e3 --out results/e3_main.csv
+    python -m resched_lab.experiments e4  --levels low,medium,high --reps 201-240 \
+                                          --errs 0.15,0.30 --policies e4 --out results/e4_main.csv
+
+Policy groups: 'all' – the ten policies of the article (unchanged); 'e3' – CRISP-R16 and
+CRISP-AB (revision 1); 'e4' – ALWAYS-FR, CRISP, CRISP-R16, CRISP-AB, FUZZY-AB.
 """
 from __future__ import annotations
 
@@ -18,8 +24,9 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from .instance import load_js5x10, load_gear_line, generate_order_attributes
 from .schedule import Norm, Slot, metrics, validate
 from .optimize import solve, list_schedule
-from .simulate import SimConfig, Static, Always, Crisp, Fuzzy, Oracle, simulate
-from .cases import e1_scenarios, e2_events
+from .simulate import (SimConfig, Static, Always, Crisp, CrispR16, CrispModule, Fuzzy, Oracle,
+                       simulate)
+from .cases import e1_scenarios, e2_events, apply_repair_time_error
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(HERE, "data")
@@ -37,11 +44,19 @@ def policies(names="all"):
     allp = {"STATIC": Static(), "ALWAYS-RS": Always("RS"), "ALWAYS-MU": Always("MU"),
             "ALWAYS-FR": Always("FR"), "CRISP": Crisp(*CRISP_REL), "FUZZY": Fuzzy(), "ORACLE": Oracle(),
             "FUZZY-A": Fuzzy(variant="A"), "FUZZY-B": Fuzzy(variant="B"),
-            "FUZZY-AB": Fuzzy(variant="AB")}
-    if names == "all":
-        return [allp[k] for k in ("STATIC", "ALWAYS-RS", "ALWAYS-MU", "ALWAYS-FR", "CRISP",
-                                  "FUZZY", "FUZZY-A", "FUZZY-B", "FUZZY-AB", "ORACLE")]
+            "FUZZY-AB": Fuzzy(variant="AB"),
+            "CRISP-R16": CrispR16(*CRISP_REL), "CRISP-AB": CrispModule(variant="AB")}
+    if names in GROUPS:
+        return [allp[k] for k in GROUPS[names]]
     return [allp[n] for n in names.split(",")]
+
+
+GROUPS = {
+    "all": ("STATIC", "ALWAYS-RS", "ALWAYS-MU", "ALWAYS-FR", "CRISP",
+            "FUZZY", "FUZZY-A", "FUZZY-B", "FUZZY-AB", "ORACLE"),       # article, v1.0.0
+    "e3": ("CRISP-R16", "CRISP-AB"),                                     # revision 1
+    "e4": ("ALWAYS-FR", "CRISP", "CRISP-R16", "CRISP-AB", "FUZZY-AB"),   # STATIC is invariant
+}
 
 
 # ---------------------------------------------------------------------------
@@ -89,7 +104,14 @@ def e2_setup():
 
 
 # ---------------------------------------------------------------------------
-def _row(case, scen, rep, gamma, res, wall, n_events):
+def _row(case, scen, rep, gamma, res, wall, n_events, extra=None):
+    row = _row_base(case, scen, rep, gamma, res, wall, n_events)
+    if extra:
+        row.update(extra)
+    return row
+
+
+def _row_base(case, scen, rep, gamma, res, wall, n_events):
     m = res.metrics
     return dict(case=case, scenario=scen, rep=rep, gamma=gamma, policy=res.policy,
                 wt_hard=m["wt_hard"], n_tardy_hard=m["n_tardy_hard"], wt_soft=m["wt_soft"],
@@ -114,16 +136,22 @@ def run_e1(gammas=(0.2, 0.5, 0.8), pol="all"):
 
 
 def _e2_task(args):
-    level, gamma, rep, pol, workers = args
+    level, gamma, rep, pol, workers = args[:5]
+    err, mode = args[5:] if len(args) > 5 else (None, None)
     inst, s0, norm = e2_setup()
     horizon = int(1.2 * norm.cmax0)
     evs = e2_events(inst, horizon, level, seed=rep)
+    n_events, extra = len(evs), None
+    if err is not None:                     # E4: the twin sees estimated repair times
+        evs, n_over, n_early = apply_repair_time_error(evs, rep, err, mode)
+        extra = dict(mttr_err=err, err_mode=mode, n_overrun=n_over, n_early=n_early)
     cfg = SimConfig(gamma=gamma, L_FR=E2["L_FR"], tau=E2["tau"], time_limit=E2["time_limit"],
                     workers=workers)
     p = policies(pol)[0]
     t0 = time.perf_counter()
     r = simulate(inst, s0, evs, p, cfg, norm)
-    return _row("E2", level, rep, gamma, r, time.perf_counter() - t0, len(evs))
+    return _row("E2" if err is None else "E4", level, rep, gamma, r, time.perf_counter() - t0,
+                n_events, extra)
 
 
 def _done_keys(out):
@@ -131,15 +159,25 @@ def _done_keys(out):
     if not out or not os.path.exists(out):
         return set()
     with open(out, newline="") as f:
-        return {(r["scenario"], float(r["gamma"]), int(r["rep"]), r["policy"]) for r in csv.DictReader(f)}
+        return {(r["scenario"], float(r["gamma"]), int(r["rep"]), r["policy"])
+                + ((float(r["mttr_err"]), r["err_mode"]) if "mttr_err" in r else ())
+                for r in csv.DictReader(f)}
 
 
-def run_e2(levels, gammas, reps, pols, procs=1, workers=2, out=None):
+def run_e2(levels, gammas, reps, pols, procs=1, workers=2, out=None, errs=None, err_mode="uniform"):
+    """errs=None: experiment E2 (exact repair times). errs=[0.15, 0.30, ...]: experiment E4 –
+    every run is repeated for each level of the repair-time estimation error."""
     names = [p.name for p in policies(pols)]
     done = _done_keys(out)
-    tasks = [(lv, g, rep, n, workers) for lv in levels for g in gammas for rep in reps for n in names
-             if (lv, g, rep, n) not in done]
-    print(f"E2: {len(tasks)} runs to do ({len(done)} already in {out})", flush=True)
+    if errs is None:
+        tasks = [(lv, g, rep, n, workers) for lv in levels for g in gammas for rep in reps
+                 for n in names if (lv, g, rep, n) not in done]
+    else:
+        tasks = [(lv, g, rep, n, workers, e, err_mode) for e in errs for lv in levels
+                 for g in gammas for rep in reps for n in names
+                 if (lv, g, rep, n, float(e), err_mode) not in done]
+    print(f"{'E2' if errs is None else 'E4'}: {len(tasks)} runs to do "
+          f"({len(done)} already in {out})", flush=True)
     e2_setup()                              # build σ0 cache once before forking
     rows = []
     with ProcessPoolExecutor(max_workers=procs) as ex:
@@ -150,7 +188,9 @@ def run_e2(levels, gammas, reps, pols, procs=1, workers=2, out=None):
             if out:
                 write_rows([row], out, append=True)
             print(f"  done {len(rows)}/{len(tasks)}: {row['scenario']} rep {row['rep']} "
-                  f"gamma {row['gamma']} {row['policy']}  ({row['wall']} s)", flush=True)
+                  f"gamma {row['gamma']} {row['policy']}"
+                  f"{' err ' + str(row['mttr_err']) if 'mttr_err' in row else ''}"
+                  f"  ({row['wall']} s)", flush=True)
     return rows
 
 
@@ -173,18 +213,23 @@ def _parse_reps(s):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("exp", choices=["e1", "e2"])
+    ap.add_argument("exp", choices=["e1", "e2", "e4"])
     ap.add_argument("--levels", default="low")
     ap.add_argument("--gammas", default="0.5")
     ap.add_argument("--reps", default="1")
     ap.add_argument("--policies", default="all")
     ap.add_argument("--procs", type=int, default=1)
     ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--errs", default="0.15,0.30", help="e4: levels of the repair-time error")
+    ap.add_argument("--err-mode", default="uniform", choices=["uniform", "under", "over"])
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     gam = [float(x) for x in a.gammas.split(",")]
     if a.exp == "e1":
         write_rows(run_e1(gam, a.policies), a.out)
-    else:
+    elif a.exp == "e2":
         # resumable: runs already present in --out are skipped (delete the file to start over)
         run_e2(a.levels.split(","), gam, _parse_reps(a.reps), a.policies, a.procs, a.workers, a.out)
+    else:
+        run_e2(a.levels.split(","), gam, _parse_reps(a.reps), a.policies, a.procs, a.workers, a.out,
+               errs=[float(x) for x in a.errs.split(",")], err_mode=a.err_mode)
