@@ -160,3 +160,65 @@ def test_static_is_invariant_to_estimation_error(level, seed):
         noisy, _, _ = apply_repair_time_error(evs, seed, err, mode)
         r = simulate(inst, s0, noisy, Static(), cfg, norm)
         assert r.realised == exact.realised, (mode, err)
+
+
+# ---- E5: parameters of the module -----------------------------------------------------
+def test_e5_configs_valid_and_base_is_default():
+    from resched_lab.experiments import E5_CONFIGS
+    assert E5_CONFIGS["base"] == ({}, {}) and len(E5_CONFIGS) == 15
+    for name, (fp, feat) in E5_CONFIGS.items():
+        assert FuzzyParams(**fp).check()
+        assert set(feat) <= {"slack_tol_rel", "hard_scale_rel"}
+    cfg = SimConfig()
+    assert (cfg.slack_tol_rel, cfg.hard_scale_rel) == (0.02, 0.05)        # values of the article
+    p = FuzzyParams()
+    assert (p.thr_rs, p.thr_fr, p.thr_ignore, p.thr_resched) == (1.5, 2.5, 0.25, 0.75)
+
+
+def test_method_thresholds_are_parameters():
+    S = fis2(0.08, 5.0, 0.5, FuzzyParams()).S                              # 2.12 -> MU
+    assert fis2(0.08, 5.0, 0.5, FuzzyParams()).method == "MU"
+    assert fis2(0.08, 5.0, 0.5, FuzzyParams(thr_rs=1.4, thr_fr=2.1)).method == "FR"
+    assert fis2(0.08, 5.0, 0.5, FuzzyParams(thr_rs=2.2, thr_fr=2.6)).method == "RS"
+    assert fis2(0.08, 5.0, 0.5, FuzzyParams(thr_rs=1.4, thr_fr=2.1)).S == S
+
+
+def test_feature_scales_reach_the_features():
+    from resched_lab.features import compute_features
+    inst, s0, norm = e1_setup()
+    ev = e1_scenarios()["S3"][1]                                           # due-date change of J10
+    i = copy.deepcopy(inst); plan = Plan.from_schedule(i, s0)
+    st, _ = commit_until(i, plan, State(), ev.t)
+    ir, Pr = copy.deepcopy(i), project(i, plan, st)
+    plan2, st2 = apply_event(i, plan, st, ev)
+    Pd = project(i, plan2, st2)
+    args = (ir, Pr, i, Pd, ev.t, norm.cmax0, 20.0, inst.mean_weight())
+    f0 = compute_features(*args)
+    f1 = compute_features(*args, hard_scale_rel=10.0)
+    assert f0.H == 1.0 and 0 < f1.H < f0.H
+    assert f0.cmax_dis == max(sl.end for sl in Pd.values())
+
+
+# ---- E7: makespan-threshold trigger (Zhang, Tao and Nee 2021) -------------------------
+def test_makespan_threshold_trigger():
+    from resched_lab.simulate import MakespanThreshold
+    p = MakespanThreshold(0.2)
+    assert p.name == "CMAX-0.2" and [q.name for q in policies("e7")] == ["CMAX-0.2", "CMAX-0.0989"]
+    ctx = dict(gamma=0.5, events=[], t=0, cmax_plan=100.0)
+    assert p.action(feats(cmax_dis=119.9), None, ctx)[0] == "IGNORE"
+    assert p.action(feats(cmax_dis=120.0), None, ctx)[0] == "RESCHEDULE"
+    assert p.method(feats(), None, ctx)[0] == "FR"
+
+
+def test_makespan_threshold_on_e1():
+    """E1: no scenario extends the makespan by 20 % (S2: +40 of 455 min), so CMAX-0.2 never
+    reschedules and equals STATIC; with α = 0.02 the breakdown of S1 (+10 min) triggers FR."""
+    from resched_lab.simulate import MakespanThreshold
+    inst, s0, norm = e1_setup()
+    cfg = SimConfig(gamma=0.5, L_FR=E1["L_FR"], tau=E1["tau"], time_limit=E1["time_limit"])
+    for name, evs in e1_scenarios().items():
+        st = simulate(inst, s0, evs, Static(), cfg, norm)
+        r = simulate(inst, s0, evs, MakespanThreshold(0.2), cfg, norm)
+        assert r.n_interventions == 0 and r.realised == st.realised, name
+    r = simulate(inst, s0, e1_scenarios()["S1"], MakespanThreshold(0.02), cfg, norm)
+    assert r.n_interventions == 1 and r.log[0]["method"] == "FR"

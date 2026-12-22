@@ -9,8 +9,13 @@ Usage (command line):
     python -m resched_lab.experiments e4  --levels low,medium,high --reps 201-240 \
                                           --errs 0.15,0.30 --policies e4 --out results/e4_main.csv
 
+    python -m resched_lab.experiments e5  --levels medium,high --reps 201-240 --configs all \
+                                          --out results/e5_main.csv
+    python -m resched_lab.experiments e2  ... --policies CMAX-0.2,CMAX-0.02 --out results/e7.csv
+
 Policy groups: 'all' – the ten policies of the article (unchanged); 'e3' – CRISP-R16 and
-CRISP-AB (revision 1); 'e4' – ALWAYS-FR, CRISP, CRISP-R16, CRISP-AB, FUZZY-AB.
+CRISP-AB (revision 1); 'e4' – ALWAYS-FR, CRISP, CRISP-R16, CRISP-AB, FUZZY-AB; 'e7' – CMAX-0.2
+and CMAX-0.0989; CMAX-<α> – makespan-threshold trigger with any α.
 """
 from __future__ import annotations
 
@@ -25,7 +30,8 @@ from .instance import load_js5x10, load_gear_line, generate_order_attributes
 from .schedule import Norm, Slot, metrics, validate
 from .optimize import solve, list_schedule
 from .simulate import (SimConfig, Static, Always, Crisp, CrispR16, CrispModule, Fuzzy, Oracle,
-                       simulate)
+                       MakespanThreshold, simulate)
+from .fuzzy import FuzzyParams
 from .cases import e1_scenarios, e2_events, apply_repair_time_error
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -46,9 +52,9 @@ def policies(names="all"):
             "FUZZY-A": Fuzzy(variant="A"), "FUZZY-B": Fuzzy(variant="B"),
             "FUZZY-AB": Fuzzy(variant="AB"),
             "CRISP-R16": CrispR16(*CRISP_REL), "CRISP-AB": CrispModule(variant="AB")}
-    if names in GROUPS:
-        return [allp[k] for k in GROUPS[names]]
-    return [allp[n] for n in names.split(",")]
+    names = GROUPS[names] if names in GROUPS else names.split(",")
+    # CMAX-<α>: makespan-threshold trigger of Zhang, Tao and Nee (2021) with threshold α
+    return [MakespanThreshold(float(n[5:])) if n.startswith("CMAX-") else allp[n] for n in names]
 
 
 GROUPS = {
@@ -56,6 +62,34 @@ GROUPS = {
             "FUZZY", "FUZZY-A", "FUZZY-B", "FUZZY-AB", "ORACLE"),       # article, v1.0.0
     "e3": ("CRISP-R16", "CRISP-AB"),                                     # revision 1
     "e4": ("ALWAYS-FR", "CRISP", "CRISP-R16", "CRISP-AB", "FUZZY-AB"),   # STATIC is invariant
+    # E7: α = 0.2 – value of the source; α = θ2 of CRISP (45/455) – the RESCHEDULE threshold of
+    # CRISP applied to the makespan alone
+    "e7": ("CMAX-0.2", f"CMAX-{CRISP_REL[1]:.4f}"),
+}
+
+# E5 – one-at-a-time sensitivity of FUZZY-AB to the a-priori parameters of the module.
+# name -> (overrides of FuzzyParams, overrides of the feature scales in SimConfig)
+_FP = FuzzyParams()
+
+
+def _scaled(names, k):
+    return {n: getattr(_FP, n) * k for n in names}
+
+
+_IM = ("im_a", "im_b", "im_c", "im_d", "im_u")
+_DR = ("cr_low_a", "cr_low_b", "cr_high_a", "cr_high_b")
+_W = ("w_a", "w_b")
+E5_CONFIGS = {
+    "base": ({}, {}),
+    "Im-20": (_scaled(_IM, 0.8), {}), "Im+20": (_scaled(_IM, 1.2), {}),
+    "Dr-20": (_scaled(_DR, 0.8), {}), "Dr+20": (_scaled(_DR, 1.2), {}),
+    "W-20": (_scaled(_W, 0.8), {}), "W+20": (_scaled(_W, 1.2), {}),
+    "A-narrow": (dict(thr_ignore=0.30, thr_resched=0.70), {}),      # DEFER band 0.30–0.70
+    "A-wide": (dict(thr_ignore=0.20, thr_resched=0.80), {}),        # DEFER band 0.20–0.80
+    "S-narrow": (dict(thr_rs=1.6, thr_fr=2.4), {}),                 # MU band 1.6–2.4
+    "S-wide": (dict(thr_rs=1.4, thr_fr=2.6), {}),                   # MU band 1.4–2.6
+    "DrTol-20": ({}, dict(slack_tol_rel=0.016)), "DrTol+20": ({}, dict(slack_tol_rel=0.024)),
+    "H-20": ({}, dict(hard_scale_rel=0.04)), "H+20": ({}, dict(hard_scale_rel=0.06)),
 }
 
 
@@ -137,7 +171,8 @@ def run_e1(gammas=(0.2, 0.5, 0.8), pol="all"):
 
 def _e2_task(args):
     level, gamma, rep, pol, workers = args[:5]
-    err, mode = args[5:] if len(args) > 5 else (None, None)
+    err, mode = args[5:] if len(args) == 7 else (None, None)
+    mf = args[5] if len(args) == 6 else None
     inst, s0, norm = e2_setup()
     horizon = int(1.2 * norm.cmax0)
     evs = e2_events(inst, horizon, level, seed=rep)
@@ -148,10 +183,16 @@ def _e2_task(args):
     cfg = SimConfig(gamma=gamma, L_FR=E2["L_FR"], tau=E2["tau"], time_limit=E2["time_limit"],
                     workers=workers)
     p = policies(pol)[0]
+    case = "E2" if err is None else "E4"
+    if mf is not None:                      # E5: FUZZY-AB with perturbed a-priori parameters
+        fp, feat = E5_CONFIGS[mf]
+        p = Fuzzy(FuzzyParams(**fp), variant="AB")
+        for k, v in feat.items():
+            setattr(cfg, k, v)
+        case, extra = "E5", dict(mf_config=mf)
     t0 = time.perf_counter()
     r = simulate(inst, s0, evs, p, cfg, norm)
-    return _row("E2" if err is None else "E4", level, rep, gamma, r, time.perf_counter() - t0,
-                n_events, extra)
+    return _row(case, level, rep, gamma, r, time.perf_counter() - t0, n_events, extra)
 
 
 def _done_keys(out):
@@ -161,22 +202,28 @@ def _done_keys(out):
     with open(out, newline="") as f:
         return {(r["scenario"], float(r["gamma"]), int(r["rep"]), r["policy"])
                 + ((float(r["mttr_err"]), r["err_mode"]) if "mttr_err" in r else ())
+                + ((r["mf_config"],) if "mf_config" in r else ())
                 for r in csv.DictReader(f)}
 
 
-def run_e2(levels, gammas, reps, pols, procs=1, workers=2, out=None, errs=None, err_mode="uniform"):
+def run_e2(levels, gammas, reps, pols, procs=1, workers=2, out=None, errs=None, err_mode="uniform",
+           configs=None):
     """errs=None: experiment E2 (exact repair times). errs=[0.15, 0.30, ...]: experiment E4 –
-    every run is repeated for each level of the repair-time estimation error."""
+    every run is repeated for each level of the repair-time estimation error.
+    configs=[names of E5_CONFIGS]: experiment E5 – FUZZY-AB with perturbed parameters."""
     names = [p.name for p in policies(pols)]
     done = _done_keys(out)
-    if errs is None:
+    if configs is not None:
+        tasks = [(lv, g, rep, "FUZZY-AB", workers, c) for c in configs for lv in levels
+                 for g in gammas for rep in reps if (lv, g, rep, "FUZZY-AB", c) not in done]
+    elif errs is None:
         tasks = [(lv, g, rep, n, workers) for lv in levels for g in gammas for rep in reps
                  for n in names if (lv, g, rep, n) not in done]
     else:
         tasks = [(lv, g, rep, n, workers, e, err_mode) for e in errs for lv in levels
                  for g in gammas for rep in reps for n in names
                  if (lv, g, rep, n, float(e), err_mode) not in done]
-    print(f"{'E2' if errs is None else 'E4'}: {len(tasks)} runs to do "
+    print(f"{'E5' if configs is not None else 'E2' if errs is None else 'E4'}: {len(tasks)} runs to do "
           f"({len(done)} already in {out})", flush=True)
     e2_setup()                              # build σ0 cache once before forking
     rows = []
@@ -190,6 +237,7 @@ def run_e2(levels, gammas, reps, pols, procs=1, workers=2, out=None, errs=None, 
             print(f"  done {len(rows)}/{len(tasks)}: {row['scenario']} rep {row['rep']} "
                   f"gamma {row['gamma']} {row['policy']}"
                   f"{' err ' + str(row['mttr_err']) if 'mttr_err' in row else ''}"
+                  f"{' ' + row['mf_config'] if 'mf_config' in row else ''}"
                   f"  ({row['wall']} s)", flush=True)
     return rows
 
@@ -213,7 +261,7 @@ def _parse_reps(s):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("exp", choices=["e1", "e2", "e4"])
+    ap.add_argument("exp", choices=["e1", "e2", "e4", "e5"])
     ap.add_argument("--levels", default="low")
     ap.add_argument("--gammas", default="0.5")
     ap.add_argument("--reps", default="1")
@@ -222,6 +270,7 @@ if __name__ == "__main__":
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--errs", default="0.15,0.30", help="e4: levels of the repair-time error")
     ap.add_argument("--err-mode", default="uniform", choices=["uniform", "under", "over"])
+    ap.add_argument("--configs", default="all", help="e5: names of E5_CONFIGS or 'all'")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     gam = [float(x) for x in a.gammas.split(",")]
@@ -230,6 +279,10 @@ if __name__ == "__main__":
     elif a.exp == "e2":
         # resumable: runs already present in --out are skipped (delete the file to start over)
         run_e2(a.levels.split(","), gam, _parse_reps(a.reps), a.policies, a.procs, a.workers, a.out)
-    else:
+    elif a.exp == "e4":
         run_e2(a.levels.split(","), gam, _parse_reps(a.reps), a.policies, a.procs, a.workers, a.out,
                errs=[float(x) for x in a.errs.split(",")], err_mode=a.err_mode)
+    else:
+        cfgs = [c for c in E5_CONFIGS if c != "base"] if a.configs == "all" else a.configs.split(",")
+        run_e2(a.levels.split(","), gam, _parse_reps(a.reps), "FUZZY-AB", a.procs, a.workers, a.out,
+               configs=cfgs)

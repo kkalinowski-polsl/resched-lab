@@ -32,6 +32,7 @@ class Features:
     n_unfinished: int
     Dr: float = 0.0          # variant A: delivery risk
     H: float = 0.0           # variant B: hard due-date threat
+    cmax_dis: float = 0.0    # projected makespan with the disruption absorbed (E7)
 
 
 def job_tardiness(job, C):
@@ -86,4 +87,5 @@ def compute_features(inst_ref, P_ref: dict, inst_dis, P_dis: dict, t: int,
     Dr = at_risk / unfinished if unfinished else 0.0
     H = min(1.0, d_hard / (hard_scale_rel * cmax0))
     return Features(Im=Im, Cr=Cr, W=float(W), W_rel=float(W) / L_FR, d_cmax=d_cmax,
-                    d_wt=d_wt, n_affected_jobs=affected, n_unfinished=unfinished, Dr=Dr, H=H)
+                    d_wt=d_wt, n_affected_jobs=affected, n_unfinished=unfinished, Dr=Dr, H=H,
+                    cmax_dis=float(cmax_dis))

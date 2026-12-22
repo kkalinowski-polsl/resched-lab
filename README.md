@@ -90,6 +90,12 @@ The ten policies of the article (`--policies all`) and their results are unchang
 
 **E4 – repair-time estimation error** (`e4` subcommand). The decision layer and the repairs use the estimate D_est = D·(1 + ε) of every repair time; execution uses the true D. `--errs 0.15,0.30` sets the error levels; `--err-mode uniform` (ε uniform within ±err, default), `under` or `over` (systematic error). An underestimated repair is followed by an *overrun* event when the estimate expires (the remaining repair time becomes known; a new decision epoch, `ov` in the decision trace). An overestimated repair releases the machine at its true end; the state is corrected without a decision epoch, so a plan published in the meantime is not advanced. Errors use the sub-seed 1000·seed + 777 and are identical for all policies; the error levels are nested. The E4 result files have four more columns: `mttr_err`, `err_mode`, `n_overrun`, `n_early`.
 
+**E5 – sensitivity to the a-priori parameters** (`e5` subcommand). FUZZY-AB is run with one group of parameters changed at a time (`E5_CONFIGS` in `experiments.py`, 14 configurations): breakpoints of the membership functions of Im, Dr and W_rel scaled by 0.8 and 1.2; the DEFER band of stage 1 (0.30–0.70, 0.20–0.80); the MU band of stage 2 (1.6–2.4, 1.4–2.6); the tolerance of Dr and the scale of H changed by ±20 %. Result column `mf_config`.
+
+**E7 – trigger from the literature** (policies `CMAX-<α>`). The makespan-threshold trigger of Zhang, Tao and Nee (2021, eq. 10): the twin predicts the makespan N obtained when the affected operations are only postponed, and all remaining operations are rescheduled (FR) when |N − N'| / N' ≥ α, where N' is the makespan of the last generated schedule; otherwise the plan is only shifted (no intervention). `CMAX-0.2` uses the value of the source, `CMAX-0.0989` the RESCHEDULE threshold θ2 of CRISP, and a third value is calibrated on the pilot seeds 1–6 so that the mean number of interventions is closest to that of FUZZY-AB (`scripts/calibrate_cmax.py`).
+
+`scripts/run_revision1b.bat` / `.sh` run E7 (pilot, calibration, main) and E5.
+
 `scripts/run_revision1.bat` / `.sh` first check that the platform reproduces three published runs (`scripts/check_platform.py`) and then run E3 and E4 into `results_new/`.
 
 ## Result files

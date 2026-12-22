@@ -65,12 +65,16 @@ class FuzzyParams:
     out_resched: float = 1.0
     thr_ignore: float = 0.25
     thr_resched: float = 0.75
+    # FIS-2 method thresholds on the score S (E5: parameters of the sensitivity analysis)
+    thr_rs: float = 1.5
+    thr_fr: float = 2.5
     n_grid: int = 1001
 
     def check(self):
         assert 0 <= self.im_a < self.im_b and self.im_a < self.im_c < self.im_d and self.im_c < self.im_u
         assert self.cr_low_a < self.cr_low_b and self.cr_high_a < self.cr_high_b
         assert self.w_a < self.w_b and self.g_a < self.g_b
+        assert 0 < self.thr_ignore < self.thr_resched < 1 and 1 < self.thr_rs < self.thr_fr < 3
         return True
 
 
@@ -156,7 +160,7 @@ def fis2(Im, W_rel, gamma, p: FuzzyParams, H: float | None = None) -> FIS2Out:
     if H is not None:
         rules["R16"] = float(H)
         S = (1.0 - H) * S + 3.0 * H
-    method = "RS" if S < 1.5 else ("MU" if S < 2.5 else "FR")
+    method = "RS" if S < p.thr_rs else ("MU" if S < p.thr_fr else "FR")
     return FIS2Out(S, method, mi, mw, mg, rules)
 
 
@@ -168,9 +172,10 @@ def r16_score(S0: float, H: float) -> float:
     return (1.0 - H) * S0 + 3.0 * H
 
 
-def method_from_score(S: float) -> str:
+def method_from_score(S: float, p: "FuzzyParams | None" = None) -> str:
     """Method thresholds of FIS-2: S < 1.5 -> RS, 1.5 <= S < 2.5 -> MU, otherwise FR."""
-    return "RS" if S < 1.5 else ("MU" if S < 2.5 else "FR")
+    lo, hi = (p.thr_rs, p.thr_fr) if p is not None else (1.5, 2.5)
+    return "RS" if S < lo else ("MU" if S < hi else "FR")
 
 
 def crisp_set(mu: dict) -> str:
@@ -205,5 +210,5 @@ def crisp_fis2(Im, W_rel, gamma, p: FuzzyParams, H: float | None = None):
             S = METHOD_CENTRE[meth]
             if H is not None:
                 S = r16_score(S, H)
-            return method_from_score(S), S, r
+            return method_from_score(S, p), S, r
     raise AssertionError((a, b, c))

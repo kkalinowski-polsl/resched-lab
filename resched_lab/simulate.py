@@ -125,6 +125,29 @@ class CrispModule(Policy):
         return meth, dict(S=S, fis2_rule=rule)
 
 
+class MakespanThreshold(Policy):
+    """E7 (revision 1): trigger of Zhang, Tao and Nee (2021), J. Manuf. Syst. 58, eq. (10).
+    The twin predicts the makespan N obtained when the affected operations are only
+    postponed; rescheduling is triggered when |N − N'| / N' >= α, where N' is the makespan
+    of the last generated schedule (σ0 or the last reschedule; postponements below the
+    threshold accumulate against the same N'). Otherwise the plan is only shifted, which
+    is the IGNORE semantics of the emulator (no intervention is counted). A triggered
+    rescheduling regenerates the schedule of all remaining operations (FR). α = 0.2 in the
+    case study of the source."""
+    needs_cmax_plan = True
+
+    def __init__(self, alpha: float = 0.2):
+        self.alpha = alpha
+        self.name = f"CMAX-{alpha:g}"
+
+    def action(self, f, ev, ctx):
+        dev = abs(f.cmax_dis - ctx["cmax_plan"]) / ctx["cmax_plan"]
+        return ("RESCHEDULE" if dev >= self.alpha else "IGNORE"), dict(A=dev)
+
+    def method(self, f, ev, ctx):
+        return "FR", {}
+
+
 class Oracle(Policy):
     """U8: myopic oracle – at every event evaluates RS, MU and FR and keeps the
     best lexicographic result (hard tardiness, then f with Δ vs σ0), assuming no
@@ -147,6 +170,8 @@ class SimConfig:
     time_limit: float = 10.0        # U9 (deterministic-time units)
     workers: int = 2
     interrupt_policy: str = "resume"
+    slack_tol_rel: float = 0.02     # tolerance of Dr, share of Cmax(σ0) (E5)
+    hard_scale_rel: float = 0.05    # scale of H, share of Cmax(σ0) (E5)
 
 
 @dataclass
@@ -170,6 +195,8 @@ def simulate(inst0, sigma0: dict, events: list, policy: Policy, cfg: SimConfig,
     ei = 0
     deferred, defer_ref, review_t = [], None, None
     log, n_int, cpu = [], 0, 0.0
+    track_cmax = getattr(policy, "needs_cmax_plan", False)
+    cmax_plan = float(max(sl.end for sl in sigma0.values())) if track_cmax else None
 
     while ei < len(events) or review_t is not None:
         next_ev_t = events[ei].t if ei < len(events) else None
@@ -199,8 +226,9 @@ def simulate(inst0, sigma0: dict, events: list, policy: Policy, cfg: SimConfig,
         else:
             r_inst, r_P = inst_ref, P_ref
             ctx_events = [ev]
-        feats = compute_features(r_inst, r_P, inst, P_dis, t, norm.cmax0, cfg.L_FR, w_bar)
-        ctx = dict(gamma=cfg.gamma, events=ctx_events, t=t)
+        feats = compute_features(r_inst, r_P, inst, P_dis, t, norm.cmax0, cfg.L_FR, w_bar,
+                                 slack_tol_rel=cfg.slack_tol_rel, hard_scale_rel=cfg.hard_scale_rel)
+        ctx = dict(gamma=cfg.gamma, events=ctx_events, t=t, cmax_plan=cmax_plan)
         action, info = policy.action(feats, ev, ctx)
         if is_review and action == "DEFER":
             action = "IGNORE"                      # I7
@@ -226,6 +254,8 @@ def simulate(inst0, sigma0: dict, events: list, policy: Policy, cfg: SimConfig,
                                      cfg.time_limit, cfg.workers)
                 cpu += rinfo["rt"]
             n_int += 1
+            if track_cmax and method != "RS":      # makespan of the newly generated schedule
+                cmax_plan = float(max(sl.end for sl in project(inst, plan, state).values()))
             entry.update(method=method, rt=rinfo["rt"], T_mu=rinfo.get("T_mu"),
                          S=minfo.get("S"))
             deferred, defer_ref, review_t = [], None, None
